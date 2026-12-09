@@ -1,0 +1,77 @@
+# ---------------------------------------------------------------------------
+# Lingkungan virtual Python (~318 MB, 11.000 file)
+# Dibuat ulang dengan: python -m venv .venv ; pip install -r requirements.txt
+# ---------------------------------------------------------------------------
+.venv/
+venv/
+env/
+ENV/
+
+# ---------------------------------------------------------------------------
+# Bytecode & berkas sementara Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ipynb_checkpoints/
+
+# ---------------------------------------------------------------------------
+# Log
+# ---------------------------------------------------------------------------
+*.log
+*.logp
+
+# Folder kosong sisa percobaan
+cache/
+
+# ---------------------------------------------------------------------------
+# Cache API
+#
+# Isi cache_banjir/ diabaikan secara umum karena berisi ~1.500 file respons API
+# mentah (105 MB) yang bisa diunduh ulang. Namun beberapa file di dalamnya SANGAT
+# mahal untuk diambil ulang (kuota API Open-Meteo terbatas per hari, dan Nominatim
+# membatasi kecepatan), atau merupakan hasil olahan yang membuat repositori ini
+# bisa diverifikasi tanpa jaringan sama sekali. File-file itu dikecualikan di bawah
+# agar tetap ikut terunggah (total ~13 MB).
+#
+# Catatan: pola "cache_banjir/*" mengabaikan ISI folder, bukan foldernya, sehingga
+# baris "!" sesudahnya bisa menarik kembali file tertentu.
+#
+# PENTING: .gitignore TIDAK mengenal komentar di ujung baris. Hanya baris yang
+# DIMULAI dengan "#" yang dianggap komentar; "#" di ujung pola akan ikut terbaca
+# sebagai bagian dari nama file sehingga polanya tidak cocok ke apa pun.
+# ---------------------------------------------------------------------------
+cache_banjir/*
+
+# Data latih siap pakai (5,5 MB): cukup untuk melatih & menguji ulang tanpa API.
+!cache_banjir/dataset_fitur_mnlr.csv
+
+# Laporan banjir hasil olahan dari 77 arsip GeoJSON (75 MB) yang diabaikan.
+!cache_banjir/petabencana_*.csv
+
+# 15.599 titik elevasi; mengambil ulang butuh beberapa hari karena kuota harian.
+!cache_banjir/elevation_cache.json
+
+# Geometri sungai/kanal OSM dari Overpass.
+!cache_banjir/waterways.json
+
+# Relasi & poligon batas wilayah dari Overpass/Nominatim.
+!cache_banjir/osm_*.json
+
+# Daftar variabel cuaca yang tersedia di Archive API.
+!cache_banjir/optional_vars.json
+
+# Laporan akurasi terakhir.
+!cache_banjir/laporan_akurasi_mnlr.json
+
+# ---------------------------------------------------------------------------
+# Berkas sistem operasi & editor
+# ---------------------------------------------------------------------------
+Thumbs.db
+ehthumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+*.swp

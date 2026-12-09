@@ -1,0 +1,22 @@
+# Prediksi Banjir Jabodetabek -- kebutuhan paket
+#
+# Diuji pada Python 3.15.2 (Windows 11). Versi di bawah adalah versi yang benar-benar
+# dipakai saat model dilatih, dipatok agar hasilnya bisa direproduksi.
+#
+# Pasang dengan:
+#   python -m venv .venv
+#   .venv\Scripts\activate          (Windows)
+#   source .venv/bin/activate       (Linux/macOS)
+#   pip install -r requirements.txt
+
+numpy==2.5.5
+pandas==3.1.2
+scikit-learn==1.9.1
+scipy==1.18.1
+joblib==1.6.0
+requests==2.34.2
+
+# Hanya untuk prediksi_banjir_jabodetabek.py (varian regresi XGBoost yang sudah tidak
+# dipakai website). Model MNLR utama tidak membutuhkannya, dan pengujiannya akan
+# di-skip otomatis bila paket ini tidak ada.
+# xgboost>=2.0

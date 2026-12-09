@@ -1,0 +1,26 @@
+# Normalkan akhir baris: disimpan LF di repositori, dikonversi ke akhir baris asli
+# tiap sistem saat checkout. Tanpa ini, kolaborator Windows dan Linux bisa saling
+# menimpa seluruh isi file hanya karena perbedaan CRLF/LF.
+* text=auto
+
+# Paksa LF untuk berkas yang dibaca oleh alat yang rewel soal akhir baris.
+*.py   text eol=lf
+*.js   text eol=lf
+*.css  text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.md   text eol=lf
+
+# Berkas data: LF di mana pun, agar isinya tetap sama byte per byte di semua sistem.
+*.csv  text eol=lf
+
+# Berkas biner: jangan pernah diotak-atik.
+*.joblib binary
+*.png    binary
+*.jpg    binary
+*.ico    binary
+
+# Jangan hitung pustaka pihak ketiga & data sebagai kode penulis repositori ini,
+# dan sembunyikan dari tampilan diff agar perubahan asli mudah ditinjau.
+website/vendor/** linguist-vendored
+cache_banjir/**   linguist-generated
