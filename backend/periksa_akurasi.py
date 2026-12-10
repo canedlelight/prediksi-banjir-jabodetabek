@@ -1,28 +1,3 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-Pemeriksaan akurasi model MNLR banjir Jabodetabek
-=================================================
-
-Dijalankan SETELAH `python prediksi_banjir_jabodetabek_mnlr.py latih` (yang menghasilkan
-cache_banjir/dataset_fitur_mnlr.csv). Skrip ini melatih ulang model pada beberapa skema
-pembagian data dan melaporkan Log Loss, QWK, dan MCC untuk masing-masing:
-
-  A. Split 80:20 acak per hari      -> sama dengan yang dipakai saat pelatihan
-  B. Cross-validation 5-fold per hari -> rata-rata ± simpangan baku (stabilitas hasil)
-  C. Split kronologis 80:20 (+ jeda 21 hari) -> uji paling jujur: memprediksi "masa depan"
-  D. Banjir vs aman (biner)         -> recall/precision pada berbagai ambang, ROC-AUC, PR-AUC
-  E. Kalibrasi probabilitas         -> apakah "30%" benar-benar ≈ 30% kejadian
-  F. Uji label diacak (sanity check) -> harus ≈ 0; bila tinggi, curigai kebocoran data / bug
-
-Pemakaian:
-    python periksa_akurasi_mnlr.py
-    python periksa_akurasi_mnlr.py --data cache_banjir/dataset_fitur_mnlr.csv --kfold 5
-Atau dari Python / Colab:
-    import periksa_akurasi_mnlr as pa
-    import prediksi_banjir_jabodetabek_mnlr as m
-    hasil = pa.run_checks(m.baca_dataset(".../dataset_fitur_mnlr.csv"))
-"""
 import argparse
 import json
 import warnings
@@ -33,15 +8,12 @@ import pandas as pd
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 from sklearn.model_selection import GroupKFold, GroupShuffleSplit
 
-import prediksi_banjir_jabodetabek_mnlr as m
+import model as m
 
 METRICS = ("log_loss", "qwk", "mcc")
-GAP_DAYS = 21          # jeda antara data latih & uji pada split kronologis (negatif dibuat ±5-20 hari dari kejadian)
+GAP_DAYS = 21
 
 
-# --------------------------------------------------------------------------- #
-# Pembantu
-# --------------------------------------------------------------------------- #
 def feature_columns(df):
     return [c for c in df.columns if c not in m.META_COLS]
 
@@ -51,14 +23,13 @@ def day_groups(df):
 
 
 def fit_predict(train_df, test_df, features, shuffle_labels=False, seed=m.SEED):
-    """Latih pipeline MNLR pada train_df, kembalikan probabilitas 5 kelas untuk test_df."""
     pipe, log_cols, _ = m.build_pipeline(features)
     y_tr = train_df["kelas"].to_numpy()
     y_fit = np.random.default_rng(seed).permutation(y_tr) if shuffle_labels else y_tr
     if len(np.unique(y_fit)) < 2:
         raise ValueError("Data latih hanya memuat satu kelas.")
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")                  # peringatan konvergensi/kelas langka
+        warnings.simplefilter("ignore")
         pipe.fit(m.prep(train_df[features], log_cols), y_fit)
     proba = m.proba_full(pipe, m.prep(test_df[features], log_cols))
     return proba, y_tr
@@ -83,7 +54,6 @@ def split_group(df, seed=m.SEED):
 
 
 def split_temporal(df, frac=0.8, gap_days=GAP_DAYS):
-    """Latih pada periode awal, uji pada periode akhir; beri jeda agar tak ada tumpang-tindih."""
     day = df["time_utc"].dt.floor("D")
     days = np.sort(day.unique())
     cutoff = days[min(int(len(days) * frac), len(days) - 1)]
@@ -92,9 +62,6 @@ def split_temporal(df, frac=0.8, gap_days=GAP_DAYS):
     return tr, te
 
 
-# --------------------------------------------------------------------------- #
-# Pemeriksaan
-# --------------------------------------------------------------------------- #
 def check_group_split(df, features):
     tr, te = split_group(df)
     res, proba, y_te = score(df.iloc[tr], df.iloc[te], features)
@@ -135,14 +102,13 @@ def check_temporal(df, features):
 
 
 def check_binary(y_te, proba, thresholds=(0.2, 0.3, 0.4, 0.5, 0.6, 0.7)):
-    """Banjir (kelas >= 1, yaitu >= 5 cm) vs aman, memakai skor potensi_banjir = 1 - P(Aman)."""
     t_bin = (y_te >= 1).astype(int)
     p = 1.0 - proba[:, 0]
     out = {"n_banjir": int(t_bin.sum()), "n_aman": int((1 - t_bin).sum())}
     if 0 < t_bin.sum() < len(t_bin):
         out["roc_auc"] = float(roc_auc_score(t_bin, p))
         out["pr_auc"] = float(average_precision_score(t_bin, p))
-        out["pr_auc_baseline"] = float(t_bin.mean())     # PR-AUC tebakan acak = proporsi positif
+        out["pr_auc_baseline"] = float(t_bin.mean())
     rows = []
     for thr in thresholds:
         pred = p >= thr
@@ -157,7 +123,6 @@ def check_binary(y_te, proba, thresholds=(0.2, 0.3, 0.4, 0.5, 0.6, 0.7)):
 
 
 def check_calibration(y_te, proba, bins=10):
-    """Kalibrasi skor potensi_banjir: rata-rata prediksi vs frekuensi banjir aktual per bin."""
     t_bin = (y_te >= 1).astype(int)
     p = 1.0 - proba[:, 0]
     edges = np.linspace(0, 1, bins + 1)
@@ -175,7 +140,6 @@ def check_calibration(y_te, proba, bins=10):
 
 
 def check_shuffled_labels(df, features, n_rep=3):
-    """Latih dengan label diacak, uji pada label asli -> QWK/MCC seharusnya ≈ 0."""
     tr, te = split_group(df)
     q, c = [], []
     for i in range(n_rep):
@@ -186,9 +150,6 @@ def check_shuffled_labels(df, features, n_rep=3):
             "qwk_max_abs": float(np.max(np.abs(q))), "mcc_max_abs": float(np.max(np.abs(c)))}
 
 
-# --------------------------------------------------------------------------- #
-# Orkestrasi + laporan
-# --------------------------------------------------------------------------- #
 def run_checks(df, kfold=5, verbose=True):
     df = df.copy()
     if "kelas" not in df.columns:
@@ -292,7 +253,7 @@ def main():
 
     if not Path(args.data).exists():
         raise SystemExit(f"File {args.data} tidak ada. Jalankan dulu: "
-                         f"python prediksi_banjir_jabodetabek_mnlr.py latih")
+                         f"python backend/model.py latih")
     df = m.baca_dataset(args.data)
     results = run_checks(df, kfold=args.kfold)
     Path(args.out).write_text(json.dumps(results, indent=2, default=float, ensure_ascii=False))

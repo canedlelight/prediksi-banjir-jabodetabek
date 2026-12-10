@@ -22,5 +22,5 @@
 
 # Jangan hitung pustaka pihak ketiga & data sebagai kode penulis repositori ini,
 # dan sembunyikan dari tampilan diff agar perubahan asli mudah ditinjau.
-website/vendor/** linguist-vendored
+frontend/vendor/** linguist-vendored
 cache_banjir/**   linguist-generated

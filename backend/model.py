@@ -1,43 +1,10 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-Prediksi potensi banjir Jabodetabek dengan MNLR (Multinomial Logistic Regression)
-================================================================================
-
-Sumber data (sama dengan versi XGBoost)
----------------------------------------
-* Laporan historis banjir : PetaBencana.id  (kedalaman genangan, cm)
-* Cuaca per jam           : Open-Meteo Archive API (curah hujan, kelembapan relatif,
-                            tekanan permukaan, runoff / sub-surface runoff bila tersedia)
-* Elevasi tanah (mdpl)    : Open-Meteo Elevation API
-* Jarak ke sungai/kanal   : OpenStreetMap via Overpass API (fitur waterway)
-
-Target (kelas) -- kedalaman genangan dikelompokkan menjadi 5 kelas ordinal:
-    0 Aman / tidak banjir (< 5 cm)   1 Rendah (5-30)   2 Sedang (30-70)
-    3 Tinggi (70-150)                4 Sangat tinggi (>= 150)
-
-Metrik evaluasi: Log Loss, Quadratic Weighted Kappa (QWK), dan Matthews Correlation
-Coefficient (MCC), masing-masing dibandingkan dengan baseline sederhana.
-
-Instalasi:
-    pip install requests pandas numpy scipy scikit-learn joblib
-
-Pemakaian:
-    python prediksi_banjir_jabodetabek_mnlr.py latih
-    python prediksi_banjir_jabodetabek_mnlr.py latih --mulai 2020-01-01 --akhir 2024-12-31
-    python prediksi_banjir_jabodetabek_mnlr.py prediksi --lat -6.2247 --lon 106.8656 --waktu "2020-01-01 06:00"
-
-Waktu input prediksi dianggap WIB (Asia/Jakarta) bila tanpa zona waktu.
-Semua respons API di-cache di ./cache_banjir (folder yang sama dengan versi XGBoost,
-sehingga cache bisa dipakai bersama).
-"""
-
 import argparse
 import hashlib
 import json
 import logging
 import math
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
@@ -53,15 +20,16 @@ from sklearn.model_selection import GroupShuffleSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
-# --------------------------------------------------------------------------- #
-# KONFIGURASI
-# --------------------------------------------------------------------------- #
-BBOX = (-6.75, 106.40, -5.95, 107.25)      # (selatan, barat, utara, timur) Jabodetabek
+# Semua path dijangkarkan ke akar repositori: tanpa ini, menjalankan skrip dari folder
+# lain membuat cache_banjir/ tidak terbaca dan seluruh unduhan API terulang dari nol.
+AKAR = Path(__file__).resolve().parent.parent
+
+BBOX = (-6.75, 106.40, -5.95, 107.25)
 START_DATE = "2020-01-01"
 END_DATE = "2024-12-31"
 
-CACHE_DIR = Path("cache_banjir")
-MODEL_PATH = Path("model_banjir_mnlr.joblib")
+CACHE_DIR = AKAR / "cache_banjir"
+MODEL_PATH = AKAR / "model_banjir_mnlr.joblib"
 CACHE_DIR.mkdir(exist_ok=True)
 
 PETABENCANA_URL = "https://data.petabencana.id/reports/archive"
@@ -73,72 +41,53 @@ OVERPASS_URLS = [
 ]
 
 BASE_VARS = ["precipitation", "relative_humidity_2m", "surface_pressure"]
-OPTIONAL_VARS = {                    # variabel opsional (diuji dulu) -> cara agregasi
+OPTIONAL_VARS = {
     "runoff": "sum",
     "surface_runoff": "sum",
     "sub_surface_runoff": "sum",
     "soil_moisture_0_to_7cm": "mean",
 }
 
-GRID_DEG = 0.1          # resolusi grid cuaca (≈ ERA5-Land) untuk menghemat request
-# Pembulatan koordinat saat menanyakan elevasi. Data elevasi Open-Meteo berasal dari DEM
-# beresolusi ~90 m, jadi 3 desimal (~110 m) sudah sepadan dengan datanya dan menghemat
-# ~2,4x request API. Pakai 4 (~11 m) bila ingin presisi penuh dan kuota API mencukupi.
+GRID_DEG = 0.1
+# Pembulatan koordinat elevasi. Data Open-Meteo berasal dari DEM ~90 m, jadi 3 desimal
+# (~110 m) sepadan dengan datanya dan menghemat ~2,4x kuota. Pakai 4 untuk presisi penuh.
 ELEV_ROUND = 3
-# Open-Meteo membatasi request per jam. Batas itu pulih di awal jam berikutnya, jadi skrip
-# bersedia menunggu sebanyak ini kali (masing-masing < 1 jam) sebelum menyerah.
+# Batas API per jam pulih di awal jam UTC berikutnya, jadi menunggu berguna. Batas HARIAN
+# tidak: itu dilempar sebagai KuotaHarianHabis agar tidak menunggu sia-sia.
 MAKS_TUNGGU_JAM = 3
-LOOKBACK_DAYS = 4       # data cuaca sebelum kejadian (akumulasi 72 jam)
-NEG_RATIO = 1.0         # rasio sampel "tidak banjir" terhadap laporan banjir
+LOOKBACK_DAYS = 4
+NEG_RATIO = 1.0
 MAX_DEPTH_CM = 500
 SEED = 42
 
-# Kelas ordinal MNLR
 CLASS_NAMES = ["Aman / tidak banjir", "Rendah (genangan)", "Sedang", "Tinggi", "Sangat tinggi"]
-CLASS_EDGES = [5, 30, 70, 150]                        # batas kedalaman (cm)
-DEFAULT_CLASS_DEPTH = np.array([0.0, 17.5, 50.0, 110.0, 200.0])   # cadangan bila kelas tak ada di data latih
+CLASS_EDGES = [5, 30, 70, 150]
+DEFAULT_CLASS_DEPTH = np.array([0.0, 17.5, 50.0, 110.0, 200.0])
 N_CLASS = len(CLASS_NAMES)
 
-# Bobot kelas untuk LogisticRegression. None = probabilitas lebih terkalibrasi (cocok untuk
-# Log Loss). Isi "balanced" bila ingin kelas langka lebih terdeteksi (QWK/MCC bisa naik,
-# tetapi Log Loss biasanya memburuk karena probabilitas jadi bias).
 CLASS_WEIGHT = None
 
-# Fitur bernilai non-negatif & miring ke kanan -> di-log1p sebelum standardisasi
 LOG_PREFIXES = ("rain_", "dist_", "runoff", "surface_runoff", "sub_surface_runoff")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("banjir")
 
 
-# --------------------------------------------------------------------------- #
-# UTILITAS HTTP + CACHE
-# --------------------------------------------------------------------------- #
 class APIError(Exception):
     pass
 
 
 class KuotaHarianHabis(APIError):
-    """Kuota harian API sudah habis -- menunggu/mengulang tidak akan menolong hari ini."""
+    pass
 
 
 def detik_ke_jam_berikutnya(pad=120):
-    """Berapa detik sampai awal jam UTC berikutnya (+ tenggang), untuk menunggu reset
-    kuota per jam Open-Meteo."""
     now = pd.Timestamp.now(tz="UTC")
     return max(60, int(((now + pd.Timedelta(hours=1)).floor("h") - now).total_seconds()) + pad)
 
 
 def http_json(url, params=None, method="GET", data=None, retries=6, timeout=180,
               tunggu_jam=MAKS_TUNGGU_JAM):
-    """HTTP dengan retry + exponential backoff (429/5xx).
-
-    Tiga jenis HTTP 429 dibedakan, karena penanganannya berbeda:
-      * batas HARIAN  -> langsung gagal (KuotaHarianHabis); mengulang hari ini pasti gagal.
-      * batas PER JAM -> tunggu sampai awal jam berikutnya lalu coba lagi, maksimal
-                         `tunggu_jam` kali. Tidak memotong kuota retry biasa.
-      * lainnya (mis. batas per menit) -> backoff eksponensial seperti 5xx.
-    """
     last, i = None, 0
     while i < retries:
         try:
@@ -154,7 +103,6 @@ def http_json(url, params=None, method="GET", data=None, retries=6, timeout=180,
         if r.status_code == 200:
             return r.json()
         if r.status_code == 429 and "daily" in r.text.lower():
-            # Batas HARIAN: mengulang hari ini pasti gagal lagi.
             raise KuotaHarianHabis(
                 f"Kuota harian API habis: {r.text[:200].strip()} "
                 "Data yang sudah terunduh tersimpan di cache_banjir/, jadi jalankan ulang "
@@ -162,7 +110,6 @@ def http_json(url, params=None, method="GET", data=None, retries=6, timeout=180,
                 "dan prosesnya akan melanjutkan dari titik terakhir."
             )
         if r.status_code == 429 and "hourly" in r.text.lower():
-            # Batas PER JAM: pulih sendiri di jam berikutnya, jadi menunggu memang berguna.
             if tunggu_jam <= 0:
                 raise APIError(
                     f"Batas API per jam masih tercapai setelah {MAKS_TUNGGU_JAM}x menunggu: "
@@ -175,7 +122,7 @@ def http_json(url, params=None, method="GET", data=None, retries=6, timeout=180,
                         "(sisa kesempatan menunggu: %d). Progres sudah tersimpan di cache.",
                         detik / 60, tunggu_jam)
             time.sleep(detik)
-            continue                      # sengaja tidak menambah i: bukan kegagalan permintaan
+            continue                     # sengaja tidak menambah i: menunggu bukan percobaan gagal
         if r.status_code in (429, 500, 502, 503, 504):
             last = APIError(f"HTTP {r.status_code}")
             time.sleep(min(90, 5 * 2 ** i))
@@ -185,9 +132,9 @@ def http_json(url, params=None, method="GET", data=None, retries=6, timeout=180,
     raise APIError(f"Gagal mengakses {url}: {last}")
 
 
+# Tulis lewat berkas sementara lalu replace: proses yang mati di tengah penulisan pernah
+# merusak 10 berkas cache dan menggagalkan seluruh pelatihan secara permanen.
 def tulis_json(path, obj, ensure_ascii=True):
-    """Tulis JSON lewat file sementara lalu ganti nama (atomik), supaya cache tidak
-    rusak bila proses terhenti di tengah penulisan."""
     path = Path(path)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(obj, ensure_ascii=ensure_ascii), encoding="utf-8")
@@ -195,8 +142,6 @@ def tulis_json(path, obj, ensure_ascii=True):
 
 
 def baca_json(path):
-    """Baca cache JSON. Bila file rusak/tidak terbaca -> hapus & kembalikan None
-    agar datanya diambil ulang, bukan menggagalkan seluruh proses."""
     path = Path(path)
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -221,12 +166,7 @@ def cached_http(prefix, url, params=None, method="GET", data=None):
     return js
 
 
-# --------------------------------------------------------------------------- #
-# 1) LAPORAN BANJIR - PetaBencana
-# --------------------------------------------------------------------------- #
 def fetch_petabencana(start, end):
-    """Arsip laporan banjir (per 30 hari) -> DataFrame [time_utc, lat, lon, flood_depth_cm]
-    hanya untuk laporan yang punya kedalaman."""
     cache = CACHE_DIR / f"petabencana_{start}_{end}.csv"
     if cache.exists():
         return pd.read_csv(cache, parse_dates=["time_utc"])
@@ -278,13 +218,9 @@ def fetch_petabencana(start, end):
     return df
 
 
+# start/end HARUS mengikuti periode data latih. Bila dibiarkan pada konstanta modul
+# sementara data latih di luar rentang itu, sebagian besar sampel "Aman" akan ditolak.
 def make_negatives(pos, ratio, rng, start=START_DATE, end=END_DATE):
-    """Sampel 'tidak banjir' (kedalaman 0 -> kelas 0): lokasi sama dengan laporan banjir,
-    waktu digeser 5-20 hari, tanpa laporan banjir di sekitarnya (±2 km, ±48 jam).
-
-    `start`/`end` membatasi waktu sampel non-banjir dan HARUS mengikuti periode data latih.
-    Bila dibiarkan pada konstanta modul sementara data latih berada di luar 2020-2024, semua
-    calon sampel akan ditolak sehingga kelas 'Aman' hilang dari data latih."""
     n_target = int(len(pos) * ratio)
     if n_target == 0:
         return pos.iloc[0:0].copy()
@@ -307,11 +243,7 @@ def make_negatives(pos, ratio, rng, start=START_DATE, end=END_DATE):
     return pd.DataFrame(out, columns=["time_utc", "lat", "lon", "flood_depth_cm"])
 
 
-# --------------------------------------------------------------------------- #
-# 2) CUACA PER JAM - Open-Meteo Archive
-# --------------------------------------------------------------------------- #
 def probe_optional_vars():
-    """Cek variabel opsional (runoff, dll.) mana yang benar-benar tersedia di Archive API."""
     path = CACHE_DIR / "optional_vars.json"
     if path.exists():
         tersimpan = baca_json(path)
@@ -344,7 +276,6 @@ def fetch_weather_range(lat, lon, start, end, variables):
 
 
 def add_weather_features(df, opt_vars):
-    """Turunkan fitur akumulasi/intensitas dari data per jam."""
     p = df["precipitation"].fillna(0.0)
     out = pd.DataFrame(index=df.index)
     out["rain_1h"] = p
@@ -370,7 +301,6 @@ def add_weather_features(df, opt_vars):
 
 
 def merge_ranges(hours, lookback=LOOKBACK_DAYS, gap=3):
-    """Gabungkan kebutuhan tanggal menjadi rentang kontinu agar request lebih sedikit."""
     days = pd.Series(pd.to_datetime(hours)).dt.floor("D").drop_duplicates().sort_values()
     merged = []
     for d in days:
@@ -408,13 +338,9 @@ def add_weather(samples, opt_vars):
     return out.dropna(subset=["rain_1h", "pressure_hpa", "rh_2m"]).drop(columns=["hour", "cell_lat", "cell_lon"])
 
 
-# --------------------------------------------------------------------------- #
-# 3) ELEVASI - Open-Meteo Elevation API
-# --------------------------------------------------------------------------- #
 def get_elevations(lats, lons):
     path = CACHE_DIR / "elevation_cache.json"
     cache = (baca_json(path) or {}) if path.exists() else {}
-    # Bulatkan dulu ke resolusi DEM: banyak titik berdekatan jadi satu permintaan yang sama.
     lats = np.round(np.asarray(lats, dtype=float), ELEV_ROUND)
     lons = np.round(np.asarray(lons, dtype=float), ELEV_ROUND)
     keys = [f"{a:.4f},{b:.4f}" for a, b in zip(lats, lons)]
@@ -422,7 +348,7 @@ def get_elevations(lats, lons):
     if missing:
         log.info("Elevasi: %d koordinat baru (%d sudah di cache), %d request",
                  len(missing), len(cache), -(-len(missing) // 100))
-    for i in range(0, len(missing), 100):             # maksimum 100 koordinat / request
+    for i in range(0, len(missing), 100):
         batch = missing[i:i + 100]
         if i % 2000 == 0 and i:
             log.info("Elevasi %d/%d koordinat", i, len(missing))
@@ -431,16 +357,12 @@ def get_elevations(lats, lons):
         js = http_json(ELEVATION_URL, params=params)
         for k, v in zip(batch, js["elevation"]):
             cache[k] = v
-        tulis_json(path, cache)                   # simpan progres tiap batch (kuota bisa habis di tengah)
+        tulis_json(path, cache)
         time.sleep(0.25)
     return np.array([cache[k] for k in keys], dtype=float)
 
 
-# --------------------------------------------------------------------------- #
-# 4) SUNGAI / KANAL - OpenStreetMap (Overpass)
-# --------------------------------------------------------------------------- #
 def fetch_waterways():
-    """Unduh geometri waterway (river/stream/canal/drain) Jabodetabek, dibagi 2x2 tile."""
     path = CACHE_DIR / "waterways.json"
     if path.exists():
         tersimpan = baca_json(path)
@@ -476,8 +398,6 @@ def fetch_waterways():
 
 
 class WaterwayIndex:
-    """Indeks jarak minimum (perkiraan) ke sungai/kanal. Garis OSM dipadatkan tiap
-    ~30 m lalu dicari titik terdekat dengan KD-tree pada koordinat meter lokal."""
     LAT0 = -6.2
 
     def __init__(self, ways, spacing_m=30.0):
@@ -515,7 +435,7 @@ def add_geo_features(df, ww):
     all_lon = np.concatenate([lon, lon, lon, lon + dlon, lon - dlon])
     e = get_elevations(all_lat, all_lon).reshape(5, len(df))
     df["elevation_m"] = e[0]
-    df["elev_rel_500m"] = e[0] - e[1:].mean(axis=0)      # <0 : cekungan relatif sekitarnya
+    df["elev_rel_500m"] = e[0] - e[1:].mean(axis=0)
     df["elev_diff_min_500m"] = e[0] - e[1:].min(axis=0)
     d = ww.distances(lat, lon)
     df["dist_sungai_m"] = d["sungai"]
@@ -525,7 +445,6 @@ def add_geo_features(df, ww):
 
 
 def add_time_features(df):
-    """Fitur waktu siklik (sin/cos) -- lebih cocok untuk model linear daripada angka mentah."""
     wib = df["time_utc"] + pd.Timedelta(hours=7)
     df = df.copy()
     df["hour_sin"] = np.sin(2 * np.pi * wib.dt.hour / 24)
@@ -541,28 +460,19 @@ def build_feature_table(samples, opt_vars, ww):
     return add_time_features(t)
 
 
-# --------------------------------------------------------------------------- #
-# 5) KELAS & MODEL MNLR
-# --------------------------------------------------------------------------- #
 META_COLS = ["time_utc", "lat", "lon", "flood_depth_cm", "is_flood", "kelas"]
 DATASET_CSV = "dataset_fitur_mnlr.csv"
 
 
+# Jangan pakai pd.read_csv(..., parse_dates=["time_utc"]): kolom itu bisa memuat dua format
+# sekaligus, dan pandas 3 menyerah TANPA error lalu meninggalkannya sebagai teks.
 def baca_dataset(path):
-    """Baca dataset fitur hasil train().
-
-    Jangan memakai pd.read_csv(..., parse_dates=["time_utc"]) secara langsung: kolom itu
-    bisa memuat dua format sekaligus (laporan banjir menyertakan milidetik, sampel
-    non-banjir buatan tidak). Menghadapi format campur, pandas 3 menyerah TANPA error dan
-    meninggalkan kolomnya sebagai teks, sehingga .dt baru gagal jauh di belakang.
-    """
     df = pd.read_csv(path)
     df["time_utc"] = pd.to_datetime(df["time_utc"], format="mixed")
     return df
 
 
 def depth_to_class(depth):
-    """Kedalaman (cm) -> indeks kelas 0..4."""
     return np.digitize(np.asarray(depth, dtype=float), CLASS_EDGES)
 
 
@@ -575,7 +485,6 @@ def is_log_col(c):
 
 
 def prep(X, log_cols):
-    """Pastikan kolom yang akan di-log1p tidak negatif."""
     X = X.copy()
     if log_cols:
         X[log_cols] = X[log_cols].clip(lower=0)
@@ -591,13 +500,11 @@ def build_pipeline(features):
     oth_pipe = Pipeline([("imp", SimpleImputer(strategy="median")),
                          ("sc", StandardScaler())])
     prep_ct = ColumnTransformer([("log", log_pipe, log_cols), ("oth", oth_pipe, other)])
-    # Pada lbfgs, LogisticRegression dengan >2 kelas otomatis memakai loss multinomial (softmax)
     clf = LogisticRegression(solver="lbfgs", C=1.0, max_iter=3000, class_weight=CLASS_WEIGHT)
     return Pipeline([("prep", prep_ct), ("clf", clf)]), log_cols, log_cols + other
 
 
 def proba_full(pipe, X):
-    """Probabilitas untuk kelima kelas (kelas yang tak ada di data latih -> 0)."""
     p = pipe.predict_proba(X)
     full = np.zeros((len(X), N_CLASS))
     full[:, pipe.classes_] = p
@@ -605,12 +512,6 @@ def proba_full(pipe, X):
 
 
 def evaluate_metrics(y_true, proba, y_train):
-    """Hitung Log Loss, QWK, dan MCC beserta baseline-nya.
-
-    y_true  : kelas aktual data uji (0..4)
-    proba   : probabilitas (n, 5) hasil model untuk semua kelas
-    y_train : kelas data latih, untuk membuat baseline (prior kelas, Laplace smoothing)
-    """
     labels = list(range(N_CLASS))
     pred = proba.argmax(axis=1)
     prior = np.bincount(y_train, minlength=N_CLASS) + 1.0
@@ -641,7 +542,6 @@ def train(start=START_DATE, end=END_DATE):
     ww = WaterwayIndex(fetch_waterways())
     data = build_feature_table(samples, opt_vars, ww).reset_index(drop=True)
     data["kelas"] = depth_to_class(data["flood_depth_cm"])
-    # date_format seragam supaya kolom time_utc tidak campur (lihat baca_dataset()).
     data.to_csv(CACHE_DIR / DATASET_CSV, index=False, date_format="%Y-%m-%d %H:%M:%S")
 
     features = [c for c in data.columns if c not in META_COLS]
@@ -649,8 +549,6 @@ def train(start=START_DATE, end=END_DATE):
     X = prep(data[features], log_cols)
     y_cls, y_depth = data["kelas"].to_numpy(), data["flood_depth_cm"].to_numpy()
 
-    # Split 80:20 -- dikelompokkan per hari agar laporan dari kejadian yang sama
-    # tidak bocor ke data uji.
     groups = data["time_utc"].dt.date.astype(str)
     tr, te = next(GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=SEED).split(X, y_cls, groups))
     if len(np.unique(y_cls[tr])) < 2:
@@ -662,14 +560,12 @@ def train(start=START_DATE, end=END_DATE):
 
     pipe.fit(X.iloc[tr], y_cls[tr])
 
-    # kedalaman representatif tiap kelas = rata-rata kedalaman asli di data latih
     class_depth = DEFAULT_CLASS_DEPTH.copy()
     for k in range(N_CLASS):
         m_ = y_cls[tr] == k
         if m_.any():
             class_depth[k] = y_depth[tr][m_].mean()
 
-    # ------------------------- evaluasi ------------------------- #
     proba = proba_full(pipe, X.iloc[te])
     pred_cls = proba.argmax(axis=1)
     t_cls, t_depth = y_cls[te], y_depth[te]
@@ -688,7 +584,6 @@ def train(start=START_DATE, end=END_DATE):
                        index=[f"akt_{k}" for k in range(N_CLASS)],
                        columns=[f"prd_{k}" for k in range(N_CLASS)]).to_string())
 
-    # Koefisien: rata-rata |koefisien| tiap fitur lintas kelas (fitur sudah distandardisasi)
     coef = pipe.named_steps["clf"].coef_
     if coef.shape[1] == len(names):
         imp = pd.Series(np.abs(coef).mean(axis=0), index=names).sort_values(ascending=False)
@@ -704,26 +599,7 @@ def train(start=START_DATE, end=END_DATE):
     return pipe
 
 
-# --------------------------------------------------------------------------- #
-# 6) FUNGSI PREDIKSI UNTUK SATU DATA BANJIR
-# --------------------------------------------------------------------------- #
 def predict_flood(lat, lon, waktu, model_path=MODEL_PATH, tz_input="Asia/Jakarta"):
-    """
-    Prediksi kelas banjir untuk satu titik & waktu.
-
-    Parameter
-    ---------
-    lat, lon : koordinat titik (derajat desimal)
-    waktu    : str / datetime / pandas.Timestamp. Tanpa zona waktu -> dianggap WIB.
-    Return   : dict {kelas, kategori, probabilitas{...}, potensi_banjir,
-                     perkiraan_kedalaman_cm, fitur{...}}
-
-    Catatan:
-    * potensi_banjir = P(kelas >= 1) = 1 - P(Aman). Karena data latih memuat sampel
-      non-banjir buatan (NEG_RATIO), nilainya adalah skor relatif, bukan peluang
-      kejadian nyata.
-    * Memakai Archive API sehingga waktu harus >= ~5 hari yang lalu.
-    """
     s, w, n, e = BBOX
     if not (s <= lat <= n and w <= lon <= e):
         log.warning("Koordinat di luar bounding box Jabodetabek; akurasi bisa menurun.")
@@ -756,9 +632,366 @@ def predict_flood(lat, lon, waktu, model_path=MODEL_PATH, tz_input="Asia/Jakarta
     }
 
 
-# --------------------------------------------------------------------------- #
-# CLI
-# --------------------------------------------------------------------------- #
+WEB_DATA = AKAR / "frontend" / "data"
+NOMINATIM_LOOKUP = "https://nominatim.openstreetmap.org/lookup"
+HEADERS = {"User-Agent": "banjir-jabodetabek-web/1.0 (skrip ekspor data riset)"}
+
+MAKS_TITIK_PER_KECAMATAN = 7
+N_CONTOH_UJI = 25
+
+KOTA_JABODETABEK = ["Jakarta Pusat", "Jakarta Utara", "Jakarta Barat", "Jakarta Selatan",
+                    "Jakarta Timur", "Kota Bogor", "Kabupaten Bogor", "Kota Depok", "Kota Tangerang",
+                    "Kabupaten Tangerang", "Kota Tangerang Selatan", "Kota Bekasi", "Kabupaten Bekasi"]
+
+
+ALIAS_KECAMATAN = {
+    "Kota Bekasi": ["Bantargebang", "Bekasi Barat", "Bekasi Selatan", "Bekasi Timur", "Bekasi Utara",
+                    "Jatiasih", "Jatisampurna", "Medan Satria", "Mustika Jaya", "Pondok Gede",
+                    "Pondok Melati", "Rawalumbu"],
+    "Kabupaten Bekasi": ["Babelan", "Bojongmangu", "Cabangbungin", "Cibarusah", "Cibitung",
+                         "Cikarang Barat", "Cikarang Pusat", "Cikarang Selatan", "Cikarang Timur",
+                         "Cikarang Utara", "Karangbahagia", "Kedungwaringin", "Muaragembong",
+                         "Pebayuran", "Serang Baru", "Setu", "Sukakarya", "Sukatani", "Sukawangi",
+                         "Tambelang", "Tambun Selatan", "Tambun Utara", "Tarumajaya"],
+    "Kota Depok": ["Cilodong", "Cimanggis", "Sukmajaya"],
+}
+MIN_TITIK_SISA = 3
+
+
+def nama_resmi(tags):
+    t = (tags.get("official_name") or tags.get("name") or "").lower().strip()
+    t = t.replace("kota administrasi ", "").replace("kab. ", "kabupaten ").replace("kab ", "kabupaten ")
+    return t.replace("tangeran selatan", "tangerang selatan")
+
+
+def parameter_pipeline(bundle):
+    pipe = bundle["pipeline"]
+    ct, clf = pipe.named_steps["prep"], pipe.named_steps["clf"]
+    kolom, is_log, median, mean, scale = [], [], [], [], []
+    for name, sub, cols in ct.transformers_:
+        if name not in ("log", "oth") or len(cols) == 0 or isinstance(sub, str):
+            continue
+        imp, sc = sub.named_steps["imp"], sub.named_steps["sc"]
+        stats = np.asarray(imp.statistics_, dtype=float)
+        kept = [(c, s) for c, s in zip(cols, stats)
+                if getattr(imp, "keep_empty_features", False) or not np.isnan(s)]
+        if len(kept) != len(sc.mean_):
+            raise RuntimeError(f"Jumlah kolom transformer '{name}' tidak cocok dengan scaler.")
+        for (c, s), mu, sd in zip(kept, sc.mean_, sc.scale_):
+            kolom.append(c)
+            is_log.append(name == "log")
+            median.append(0.0 if np.isnan(s) else float(s))
+            mean.append(float(mu))
+            scale.append(float(sd))
+
+    coef = np.asarray(clf.coef_, dtype=float)
+    intercept = np.asarray(clf.intercept_, dtype=float)
+    classes = [int(k) for k in clf.classes_]
+    if coef.shape[0] == 1 and len(classes) == 2:
+        coef = np.vstack([np.zeros_like(coef[0]), coef[0]])
+        intercept = np.array([0.0, intercept[0]])
+    if coef.shape != (len(classes), len(kolom)):
+        raise RuntimeError(f"Bentuk koefisien {coef.shape} tidak sesuai ({len(classes)}, {len(kolom)}).")
+    return {"kolom": kolom, "log": is_log, "median": median, "mean": mean, "scale": scale,
+            "kelas": classes, "coef": coef.tolist(), "intercept": intercept.tolist()}
+
+
+def proba_dari_parameter(p, X):
+    Z = np.empty((len(X), len(p["kolom"])))
+    for j, c in enumerate(p["kolom"]):
+        x = pd.to_numeric(X[c], errors="coerce").to_numpy(dtype=float) if c in X else np.full(len(X), np.nan)
+        if p["log"][j]:
+            x = np.where(np.isnan(x), x, np.maximum(x, 0.0))
+        x = np.where(np.isnan(x), p["median"][j], x)
+        if p["log"][j]:
+            x = np.log1p(x)
+        Z[:, j] = (x - p["mean"][j]) / p["scale"][j]
+    logit = Z @ np.asarray(p["coef"]).T + np.asarray(p["intercept"])
+    logit -= logit.max(axis=1, keepdims=True)
+    e = np.exp(logit)
+    sub = e / e.sum(axis=1, keepdims=True)
+    full = np.zeros((len(X), N_CLASS))
+    full[:, p["kelas"]] = sub
+    return full
+
+
+def metrik_uji(bundle, dataset_csv):
+    if not Path(dataset_csv).exists():
+        return None, None
+    data = baca_dataset(dataset_csv)
+    features, log_cols = bundle["features"], bundle["log_cols"]
+    X = prep(data[features], log_cols)
+    y = data["kelas"].to_numpy()
+    groups = data["time_utc"].dt.date.astype(str)
+    tr, te = next(GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=SEED).split(X, y, groups))
+    proba = proba_full(bundle["pipeline"], X.iloc[te])
+    r = evaluate_metrics(y[te], proba, y[tr])
+    t = data["time_utc"]
+    info = {**{k: round(v, 4) for k, v in r.items()},
+            "n_latih": int(len(tr)), "n_uji": int(len(te)),
+            "n_laporan_banjir": int((data["flood_depth_cm"] > 0).sum()),
+            "periode_mulai": str(t.min().date()), "periode_akhir": str(t.max().date()),
+            "sebaran_kelas": [int((y == k).sum()) for k in range(N_CLASS)]}
+    contoh = data.iloc[te].sample(min(N_CONTOH_UJI, len(te)), random_state=SEED)
+    return info, contoh
+
+
+def ekspor_model(model_path, dataset_csv, out_dir):
+    bundle = joblib.load(model_path)
+    p = parameter_pipeline(bundle)
+    metrik, contoh = metrik_uji(bundle, dataset_csv)
+
+    if contoh is not None:
+        X = contoh[bundle["features"]]
+        ref = proba_full(bundle["pipeline"], prep(X, bundle["log_cols"]))
+        ours = proba_dari_parameter(p, X)
+        selisih = float(np.abs(ref - ours).max())
+        if selisih > 1e-9:
+            raise RuntimeError(f"Re-implementasi tidak cocok dengan sklearn (selisih {selisih:.2e}).")
+        print(f"Verifikasi re-implementasi vs sklearn: selisih maks {selisih:.1e} ✓")
+        uji = [{"fitur": {c: (None if pd.isna(v) else float(v)) for c, v in r.items()},
+                "proba": [round(float(x), 12) for x in pr]}
+               for (_, r), pr in zip(X.iterrows(), ref)]
+    else:
+        print(f"Peringatan: {dataset_csv} tidak ada -> metrik & contoh uji tidak diekspor.")
+        uji = []
+
+    rata_coef = np.abs(np.asarray(p["coef"])).mean(axis=0)
+    urut = np.argsort(-rata_coef)
+    model = {
+        "versi": 1,
+        "dibuat": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "algoritma": "Multinomial Logistic Regression (scikit-learn, softmax)",
+        "fitur": bundle["features"],
+        "opt_vars": bundle["opt_vars"],
+        "nama_kelas": CLASS_NAMES,
+        "batas_kelas_cm": CLASS_EDGES,
+        "kedalaman_kelas": [round(float(v), 2) for v in bundle["class_depth"]],
+        "grid_cuaca_derajat": GRID_DEG,
+        **p,
+        "faktor_utama": [{"fitur": p["kolom"][i], "bobot": round(float(rata_coef[i]), 4)} for i in urut[:8]],
+        "metrik": metrik,
+        "contoh_uji": uji,
+    }
+    path = Path(out_dir) / "model_mnlr.js"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("// Dibuat otomatis oleh ekspor_web_mnlr.py - jangan diedit manual.\n"
+                    f"window.MODEL_MNLR = {json.dumps(model, ensure_ascii=False, allow_nan=False)};\n",
+                    encoding="utf-8")
+    print(f"Model diekspor -> {path} ({path.stat().st_size / 1024:.0f} KB, {len(p['kolom'])} fitur, "
+          f"kelas {p['kelas']})")
+    return model
+
+
+def daftar_relasi_admin():
+    path = CACHE_DIR / "osm_admin_relasi.json"
+    if path.exists():
+        tersimpan = baca_json(path)
+        if tersimpan is not None:
+            return tersimpan
+    s, w, n, e = BBOX
+    q = (f'[out:json][timeout:180];rel["boundary"="administrative"]["admin_level"~"^(5|6)$"]'
+         f'({s},{w},{n},{e});out tags;')
+    js = None
+    for url in OVERPASS_URLS:
+        try:
+            js = http_json(url, method="POST", data={"data": q}, timeout=240)
+            break
+        except APIError as ex:
+            print(f"Overpass {url} gagal: {ex}")
+    if js is None:
+        raise RuntimeError("Semua server Overpass gagal; coba lagi beberapa menit lagi.")
+    rel = [{"id": el["id"], "level": int(el["tags"]["admin_level"]),
+            "nama": el["tags"].get("name:id") or el["tags"].get("name", ""), "tags": el["tags"]}
+           for el in js.get("elements", []) if el.get("type") == "relation" and "tags" in el]
+    tulis_json(path, rel, ensure_ascii=False)
+    return rel
+
+
+def poligon_nominatim(ids, threshold):
+    path = CACHE_DIR / f"osm_poligon_{threshold}.json"
+    cache = (baca_json(path) or {}) if path.exists() else {}
+    kurang = [i for i in ids if str(i) not in cache]
+    for k in range(0, len(kurang), 50):
+        batch = kurang[k:k + 50]
+        r = requests.get(NOMINATIM_LOOKUP, headers=HEADERS, timeout=120, params={
+            "osm_ids": ",".join(f"R{i}" for i in batch), "format": "json",
+            "polygon_geojson": 1, "polygon_threshold": threshold, "accept-language": "id"})
+        r.raise_for_status()
+        for item in r.json():
+            cache[str(item["osm_id"])] = {"geojson": item.get("geojson"),
+                                          "lat": float(item["lat"]), "lon": float(item["lon"])}
+        tulis_json(path, cache)
+        time.sleep(1.1)
+    return {i: cache.get(str(i)) for i in ids}
+
+
+def _rings(geom):
+    if geom is None:
+        return []
+    if geom["type"] == "Polygon":
+        return [np.asarray(r, dtype=float) for r in geom["coordinates"]]
+    if geom["type"] == "MultiPolygon":
+        return [np.asarray(r, dtype=float) for poly in geom["coordinates"] for r in poly]
+    return []
+
+
+def di_dalam(geom, lon, lat):
+    lon, lat = np.atleast_1d(lon).astype(float), np.atleast_1d(lat).astype(float)
+    hasil = np.zeros(len(lon), dtype=bool)
+    for ring in _rings(geom):
+        x1, y1 = ring[:-1, 0], ring[:-1, 1]
+        x2, y2 = ring[1:, 0], ring[1:, 1]
+        for i in range(len(lon)):
+            silang = ((y1 > lat[i]) != (y2 > lat[i])) & \
+                     (lon[i] < (x2 - x1) * (lat[i] - y1) / np.where(y2 == y1, 1e-12, y2 - y1) + x1)
+            if silang.sum() % 2 == 1:
+                hasil[i] = ~hasil[i]
+    return hasil
+
+
+def titik_sampel(geom, lat0=None, lon0=None, n_maks=MAKS_TITIK_PER_KECAMATAN, n_grid=7, kecuali=()):
+    s, w, n, e = BBOX
+    rings = _rings(geom)
+    if not rings:
+        return [(lat0, lon0)] if (lat0 is not None and s <= lat0 <= n and w <= lon0 <= e) else []
+    allpts = np.vstack(rings)
+    lo_min, la_min = allpts.min(axis=0)
+    lo_max, la_max = allpts.max(axis=0)
+    langkah = max(lo_max - lo_min, la_max - la_min) / n_grid
+    gx, gy = np.meshgrid(np.arange(lo_min + langkah / 2, lo_max, langkah),
+                         np.arange(la_min + langkah / 2, la_max, langkah))
+    gx, gy = gx.ravel(), gy.ravel()
+    ok = (gy >= s) & (gy <= n) & (gx >= w) & (gx <= e)
+    ok[ok] = di_dalam(geom, gx[ok], gy[ok])
+    for g in kecuali:
+        ok[ok] = ~di_dalam(g, gx[ok], gy[ok])
+    kandidat = list(zip(gy[ok], gx[ok]))
+    pusat_ok = (lat0 is not None and s <= lat0 <= n and w <= lon0 <= e
+                and bool(di_dalam(geom, lon0, lat0)[0])
+                and not any(di_dalam(g, lon0, lat0)[0] for g in kecuali))
+    pilih = [(lat0, lon0)] if pusat_ok else ([kandidat.pop(0)] if kandidat else [])
+    while kandidat and len(pilih) < n_maks:
+        P = np.asarray(pilih)
+        d = [min(np.hypot(P[:, 0] - a, P[:, 1] - b)) for a, b in kandidat]
+        pilih.append(kandidat.pop(int(np.argmax(d))))
+    return [(round(float(a), 4), round(float(b), 4)) for a, b in pilih]
+
+
+def bulatkan_geom(geom, nd=5):
+    def r(c):
+        return [round(c[0], nd), round(c[1], nd)] if isinstance(c[0], (int, float)) else [r(x) for x in c]
+    return {"type": geom["type"], "coordinates": r(geom["coordinates"])} if geom else None
+
+
+def bbox_geom(geom):
+    pts = np.vstack(_rings(geom))
+    return [round(float(pts[:, 1].min()), 4), round(float(pts[:, 0].min()), 4),
+            round(float(pts[:, 1].max()), 4), round(float(pts[:, 0].max()), 4)]
+
+
+def ekspor_wilayah(out_dir):
+    rel = daftar_relasi_admin()
+    lv5 = [r for r in rel if r["level"] == 5]
+    lv6 = [r for r in rel if r["level"] == 6]
+    print(f"OSM: {len(lv5)} relasi level 5, {len(lv6)} relasi level 6 di BBOX")
+
+    kota_rel = {}
+    for nama in KOTA_JABODETABEK:
+        cocok = [r for r in lv5 if nama_resmi(r.get("tags", {})) == nama.lower()]
+        if cocok:
+            kota_rel[nama] = cocok[0]
+        else:
+            print(f"Peringatan: relasi OSM untuk '{nama}' tidak ditemukan.")
+    poly5 = poligon_nominatim([r["id"] for r in kota_rel.values()], 0.002)
+    poly5h = poligon_nominatim([r["id"] for r in kota_rel.values()], 0.0005)
+    poly6 = poligon_nominatim([r["id"] for r in lv6], 0.0005)
+
+    kecamatan, geom_kec = [], {}
+    for r in lv6:
+        p = poly6.get(r["id"])
+        if not p or not p["geojson"] or p["geojson"]["type"] not in ("Polygon", "MultiPolygon"):
+            continue
+        induk = next((nk for nk, rk in kota_rel.items()
+                      if poly5h.get(rk["id"]) and di_dalam(poly5h[rk["id"]]["geojson"], p["lon"], p["lat"])[0]),
+                     None)
+        if induk is None:
+            continue
+        titik = titik_sampel(p["geojson"], p["lat"], p["lon"])
+        if not titik:
+            continue
+        geom_kec.setdefault(induk, []).append(p["geojson"])
+        kecamatan.append({"id": f"kec-{r['id']}", "nama": r["nama"].replace("Kecamatan ", ""),
+                          "kota": induk, "jenis": "kecamatan", "geojson": bulatkan_geom(p["geojson"]),
+                          "bbox": bbox_geom(p["geojson"]), "titik": titik})
+    print(f"Kecamatan dengan batas OSM: {len(kecamatan)}")
+
+    for nama, r in kota_rel.items():
+        p = poly5h.get(r["id"])
+        if nama not in ALIAS_KECAMATAN or not p or not p["geojson"]:
+            continue
+        ada = geom_kec.get(nama, [])
+        titik = titik_sampel(p["geojson"], n_maks=15 if not ada else MAKS_TITIK_PER_KECAMATAN,
+                             n_grid=12, kecuali=ada)
+        if len(titik) < MIN_TITIK_SISA:
+            continue
+        # Cincin kecamatan dipasang sebagai lubang; peta memakai aturan isian even-odd.
+        lubang = [[ring] for g in ada for ring in
+                  (g["coordinates"] if g["type"] == "Polygon" else [rr for poly in g["coordinates"] for rr in poly])]
+        badan = [p["geojson"]["coordinates"]] if p["geojson"]["type"] == "Polygon" else p["geojson"]["coordinates"]
+        geom = {"type": "MultiPolygon", "coordinates": badan + lubang}
+        alias = [a for a in ALIAS_KECAMATAN.get(nama, [])
+                 if a.lower() not in {k["nama"].lower() for k in kecamatan if k["kota"] == nama}]
+        kecamatan.append({
+            "id": f"sisa-{r['id']}", "kota": nama, "jenis": "sisa",
+            "nama": nama if not ada else f"{nama} (wilayah lain)",
+            "alias": alias,
+            "catatan": ("Batas kecamatan di kota/kabupaten ini belum tersedia di OpenStreetMap, "
+                        "sehingga risiko dihitung untuk seluruh wilayahnya." if not ada else
+                        "Bagian wilayah yang batas kecamatannya belum tersedia di OpenStreetMap."
+                        + (f" Mencakup: {', '.join(alias)}." if alias else "")),
+            "geojson": bulatkan_geom(geom), "bbox": bbox_geom(p["geojson"]), "titik": titik})
+        print(f"Wilayah sisa {nama}: {len(titik)} titik, alias {len(alias)}")
+
+    semua = pd.DataFrame([{"kec": i, "lat": a, "lon": b}
+                          for i, k in enumerate(kecamatan) for a, b in k["titik"]])
+    ww = WaterwayIndex(fetch_waterways())
+    geo = add_geo_features(semua, ww)
+    kolom_geo = ["elevation_m", "elev_rel_500m", "elev_diff_min_500m",
+                 "dist_sungai_m", "dist_kanal_m", "dist_waterway_min_m"]
+    geo["sel_lat"] = (np.round(geo["lat"] / GRID_DEG) * GRID_DEG).round(2)
+    geo["sel_lon"] = (np.round(geo["lon"] / GRID_DEG) * GRID_DEG).round(2)
+    for k in kecamatan:
+        k["titik"] = []
+    for _, g in geo.iterrows():
+        kecamatan[int(g["kec"])]["titik"].append({
+            "lat": float(g["lat"]), "lon": float(g["lon"]),
+            "sel": [float(g["sel_lat"]), float(g["sel_lon"])],
+            "geo": {c: (None if pd.isna(g[c]) else round(float(g[c]), 2)) for c in kolom_geo}})
+
+    kota = []
+    for nama, r in kota_rel.items():
+        anggota = [k["id"] for k in kecamatan if k["kota"] == nama]
+        p = poly5.get(r["id"])
+        if not anggota or not p:
+            continue
+        kota.append({"id": f"kota-{r['id']}", "nama": nama, "geojson": bulatkan_geom(p["geojson"], 4),
+                     "bbox": bbox_geom(p["geojson"]), "kecamatan": anggota})
+
+    data = {"dibuat": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "sumber": "Batas wilayah © kontributor OpenStreetMap (ODbL)",
+            "kota": kota, "kecamatan": sorted(kecamatan, key=lambda k: (k["kota"], k["nama"]))}
+    path = Path(out_dir) / "wilayah.js"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("// Dibuat otomatis oleh ekspor_web_mnlr.py - jangan diedit manual.\n"
+                    f"window.WILAYAH = {json.dumps(data, ensure_ascii=False, allow_nan=False)};\n",
+                    encoding="utf-8")
+    n_titik = sum(len(k["titik"]) for k in kecamatan)
+    print(f"Wilayah diekspor -> {path} ({path.stat().st_size / 1024:.0f} KB, {len(kota)} kota/kab, "
+          f"{len(kecamatan)} kecamatan, {n_titik} titik sampel)")
+    return data
+
+
 def main():
     ap = argparse.ArgumentParser(description="Prediksi banjir Jabodetabek (MNLR)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -772,9 +1005,25 @@ def main():
     b.add_argument("--lon", type=float, required=True)
     b.add_argument("--waktu", required=True, help='contoh: "2020-01-01 06:00" (WIB)')
 
+    c = sub.add_parser("ekspor", help="tulis model & data wilayah ke frontend/data")
+    c.add_argument("--model", default=str(MODEL_PATH))
+    c.add_argument("--dataset", default=str(CACHE_DIR / DATASET_CSV))
+    c.add_argument("--keluaran", default=str(WEB_DATA))
+    c.add_argument("--hanya-model", action="store_true", help="lewati ekspor wilayah")
+
     args = ap.parse_args()
+
     if args.cmd == "latih":
         train(args.mulai, args.akhir)
+
+    elif args.cmd == "ekspor":
+        if not Path(args.model).exists():
+            raise SystemExit(f"Model {args.model} belum ada. Jalankan dulu: "
+                             f"python backend/model.py latih")
+        ekspor_model(args.model, args.dataset, args.keluaran)
+        if not args.hanya_model:
+            ekspor_wilayah(args.keluaran)
+
     else:
         res = predict_flood(args.lat, args.lon, args.waktu)
         fitur = res.pop("fitur")

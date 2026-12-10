@@ -19,15 +19,15 @@
     "baseline_mcc": 0.0
   },
   "B_kfold_per_hari": {
-    "folds": 10,
-    "log_loss_mean": 1.169540976238908,
-    "log_loss_std": 0.14812447995160516,
-    "baseline_log_loss_mean": 1.3225888669789236,
-    "qwk_mean": 0.29798029949310656,
-    "qwk_std": 0.14133456303022174,
+    "folds": 5,
+    "log_loss_mean": 1.1792446010398763,
+    "log_loss_std": 0.06465958746121335,
+    "baseline_log_loss_mean": 1.3271201487973778,
+    "qwk_mean": 0.28819477515932534,
+    "qwk_std": 0.05460976206074561,
     "baseline_qwk_mean": 0.0,
-    "mcc_mean": 0.24408500644043568,
-    "mcc_std": 0.09977376370087697,
+    "mcc_mean": 0.240572932041314,
+    "mcc_std": 0.04246997782607204,
     "baseline_mcc_mean": 0.0
   },
   "C_split_kronologis": {

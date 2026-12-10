@@ -20,7 +20,7 @@ cuaca historis ([Open-Meteo](https://open-meteo.com)), dan geometri sungai serta
 | Jumlah fitur | 27 |
 | Algoritme | Multinomial Logistic Regression (softmax, solver `lbfgs`) |
 | Kelas keluaran | 5 kelas kedalaman |
-| Pengujian | 98 unit test, termasuk uji kesetaraan model Python ↔ JavaScript |
+| Pengujian | 79 unit test, termasuk uji kesetaraan model Python ↔ JavaScript |
 
 ### Kelas kedalaman
 
@@ -103,46 +103,49 @@ pip install -r requirements.txt
 ### Tanpa jaringan sama sekali
 
 Repositori ini menyertakan `cache_banjir/dataset_fitur_mnlr.csv` (data latih siap pakai)
-dan `model_banjir_mnlr.joblib` (model terlatih), sehingga dua perintah berikut langsung
-jalan tanpa memanggil API apa pun:
+dan `model_banjir_mnlr.joblib` (model terlatih), sehingga perintah berikut langsung jalan
+tanpa memanggil API apa pun:
 
 ```bash
 # Laporan akurasi 6 skema (A: acak, B: k-fold, C: kronologis, D: biner, E: kalibrasi, F: label diacak)
-python periksa_akurasi_mnlr.py
+python backend/periksa_akurasi.py
 
-# Seluruh 98 unit test
-python -m unittest discover -p "test_*.py" -v
+# Seluruh 79 unit test, termasuk kesetaraan Python <-> JavaScript
+cd backend && python -m unittest periksa -v
 ```
 
 Prediksi satu titik dan waktu:
 
 ```bash
-python prediksi_banjir_jabodetabek_mnlr.py prediksi --lat -6.17 --lon 106.83 --waktu "2024-02-15 06:00"
+python backend/model.py prediksi --lat -6.17 --lon 106.83 --waktu "2024-02-15 06:00"
 ```
+
+Semua path dijangkarkan ke akar repositori, jadi perintah di atas bekerja dari folder mana
+pun tanpa memindahkan `cache_banjir/`.
 
 ### Melatih ulang (memerlukan jaringan)
 
 ```bash
-python prediksi_banjir_jabodetabek_mnlr.py latih --mulai 2024-01-01 --akhir 2024-12-31
+python backend/model.py latih --mulai 2024-01-01 --akhir 2024-12-31
 ```
 
 Cache cuaca mentah (`cache_banjir/wx_*.json`) **tidak** disertakan di repositori, jadi
-pelatihan dari nol perlu mengunduh ulang ±1.100 respons Open-Meteo Archive. Jumlah itu
-masih di dalam kuota harian, tetapi lihat catatan kuota di bawah. Dengan cache yang sudah
-hangat, pelatihan selesai dalam **sekitar 1 menit**.
+pelatihan dari nol perlu mengunduh ulang +-1.100 respons Open-Meteo Archive. Dengan cache
+yang sudah hangat, pelatihan selesai dalam **sekitar 1 menit**; dari nol, lihat catatan
+kuota di bawah karena endpoint elevasi yang menjadi penentu lamanya.
 
 ### Peta interaktif
 
 ```bash
-python ekspor_web_mnlr.py          # menulis website/data/model_mnlr.js & wilayah.js
-cd website
-python -m http.server 8000         # lalu buka http://localhost:8000
+python backend/model.py ekspor      # menulis frontend/data/model_mnlr.js & wilayah.js
+cd frontend
+python -m http.server 8000          # lalu buka http://localhost:8000
 ```
 
-`ekspor_web_mnlr.py` menuliskan koefisien model dan statistik penskalaan ke dalam berkas
+Subperintah `ekspor` menuliskan koefisien model dan statistik penskalaan ke dalam berkas
 JavaScript. Peta lalu menghitung prediksinya **sendiri di peramban** — tanpa server model,
-tanpa backend. Kesetaraannya dengan scikit-learn diverifikasi setiap kali diekspor dan
-saat ini selisih maksimumnya **0,0** (bukan sekadar mendekati nol).
+tanpa backend yang harus hidup. Kesetaraannya dengan scikit-learn diverifikasi setiap kali
+diekspor dan saat ini selisih maksimumnya **0,0** (bukan sekadar mendekati nol).
 
 ---
 
@@ -173,24 +176,24 @@ menghemat ~2,4× request. Setel ke 4 bila menginginkan presisi penuh dan kuota m
 ## Struktur berkas
 
 ```
-prediksi_banjir_jabodetabek_mnlr.py   Modul utama: pengambilan data, fitur, pelatihan, prediksi
-periksa_akurasi_mnlr.py               Laporan akurasi 6 skema pengujian
-ekspor_web_mnlr.py                    Ekspor model & batas wilayah ke berkas JavaScript
-prediksi_banjir_jabodetabek.py        Varian lama (regresi XGBoost); tidak dipakai website
+backend/model.py              Model: pengambilan data, fitur, pelatihan, prediksi, ekspor web
+backend/periksa_akurasi.py    Laporan akurasi 6 skema pengujian
+backend/periksa.py            79 unit test, termasuk kesetaraan Python <-> JavaScript
 
-test_prediksi_banjir_mnlr.py          31 test modul utama
-test_mnlr_mandiri.py                  33 test, termasuk kesetaraan Python <-> JavaScript
-test_ekspor_web_mnlr.py               15 test ekspor web
-test_prediksi_banjir.py               19 test varian lama (di-skip bila xgboost tidak ada)
+frontend/index.html           Peta Leaflet
+frontend/js/mnlr.js           Reimplementasi model di peramban
+frontend/js/app.js            Antarmuka peta, pencarian, tabel peringkat
+frontend/data/                Dihasilkan oleh "backend/model.py ekspor"
+frontend/vendor/leaflet/      Pustaka peta Leaflet 1.9.4
 
-website/index.html                    Peta Leaflet
-website/js/mnlr.js                    Reimplementasi model di peramban
-website/js/app.js                     Antarmuka peta
-website/data/                          Dihasilkan oleh ekspor_web_mnlr.py
-
-cache_banjir/                          Cache API (sebagian besar diabaikan git -- lihat .gitignore)
-model_banjir_mnlr.joblib               Model terlatih
+cache_banjir/                 Cache API (sebagian besar diabaikan git -- lihat .gitignore)
+model_banjir_mnlr.joblib      Model terlatih
 ```
+
+Backend dan frontend terhubung hanya melalui dua berkas yang dihasilkan di
+`frontend/data/`: `model_mnlr.js` (`window.MODEL_MNLR`) dan `wilayah.js`
+(`window.WILAYAH`). Tidak ada API yang perlu dijalankan; cuaca terkini diambil sendiri
+oleh peramban dari Open-Meteo.
 
 ### Fitur yang dipakai (27)
 
