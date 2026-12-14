@@ -1,0 +1,174 @@
+{
+  "n_sampel": 24334,
+  "n_fitur": 27,
+  "sebaran_kelas": {
+    "Aman / tidak banjir": 12258,
+    "Rendah (genangan)": 2085,
+    "Sedang": 4981,
+    "Tinggi": 3893,
+    "Sangat tinggi": 1117
+  },
+  "A_split_acak_per_hari": {
+    "n_train": 19320,
+    "n_test": 5014,
+    "log_loss": 1.157029280389658,
+    "qwk": 0.25876694900510466,
+    "mcc": 0.24560599678265863,
+    "baseline_log_loss": 1.3335305255617544,
+    "baseline_qwk": 0.0,
+    "baseline_mcc": 0.0,
+    "prevalensi_banjir": 0.5039888312724372,
+    "brier_biner": 0.1793137054537133,
+    "roc_auc": 0.807213577082825,
+    "pr_auc": 0.7876250539937399,
+    "recall_05": 0.7316976652156707,
+    "presisi_05": 0.7253825029423303
+  },
+  "B_kfold_per_hari": {
+    "folds": 5,
+    "log_loss_mean": 1.2152166816969106,
+    "log_loss_std": 0.044888047260718815,
+    "baseline_log_loss_mean": 1.3184875693916827,
+    "qwk_mean": 0.2297701662228367,
+    "qwk_std": 0.02324005733122037,
+    "baseline_qwk_mean": 0.0,
+    "mcc_mean": 0.2034363389389881,
+    "mcc_std": 0.029083857730216447,
+    "baseline_mcc_mean": 0.0
+  },
+  "C_split_kronologis": {
+    "n_train": 14468,
+    "n_test": 8838,
+    "train_hingga": "2024-05-07",
+    "uji_mulai": "2024-05-29",
+    "log_loss": 1.3496485684500312,
+    "qwk": 0.14193982566428287,
+    "mcc": 0.17568404902023915,
+    "baseline_log_loss": 1.3938823175394313,
+    "baseline_qwk": 0.0,
+    "baseline_mcc": 0.0,
+    "prevalensi_banjir": 0.5368861733423852,
+    "brier_biner": 0.21566505443588238,
+    "roc_auc": 0.7279898317747769,
+    "pr_auc": 0.7488012635910408,
+    "recall_05": 0.6324552160168598,
+    "presisi_05": 0.6935521146290733
+  },
+  "D_biner_banjir_vs_aman": {
+    "n_banjir": 2527,
+    "n_aman": 2487,
+    "roc_auc": 0.807213577082825,
+    "pr_auc": 0.7876250539937399,
+    "pr_auc_baseline": 0.5039888312724372,
+    "ambang": [
+      {
+        "ambang": 0.2,
+        "recall": 0.9790265136525524,
+        "precision": 0.5910176779741997,
+        "alarm_palsu": 0.6883795737836751
+      },
+      {
+        "ambang": 0.3,
+        "recall": 0.9303521962801741,
+        "precision": 0.6373000813228518,
+        "alarm_palsu": 0.5379975874547648
+      },
+      {
+        "ambang": 0.4,
+        "recall": 0.8353779184804115,
+        "precision": 0.6772537696503048,
+        "alarm_palsu": 0.40450341777241655
+      },
+      {
+        "ambang": 0.5,
+        "recall": 0.7316976652156707,
+        "precision": 0.7253825029423303,
+        "alarm_palsu": 0.2814636107760354
+      },
+      {
+        "ambang": 0.6,
+        "recall": 0.6121883656509696,
+        "precision": 0.782103134479272,
+        "alarm_palsu": 0.17330116606353035
+      },
+      {
+        "ambang": 0.7,
+        "recall": 0.42382271468144045,
+        "precision": 0.8321678321678322,
+        "alarm_palsu": 0.08685162846803378
+      }
+    ]
+  },
+  "E_kalibrasi": {
+    "brier": 0.1793137054537133,
+    "ece": 0.03601069203437874,
+    "bins": [
+      {
+        "bin": "0.0-0.1",
+        "n": 384,
+        "prediksi_rata2": 0.058204371695833805,
+        "frekuensi_aktual": 0.033854166666666664
+      },
+      {
+        "bin": "0.1-0.2",
+        "n": 444,
+        "prediksi_rata2": 0.15070357905926346,
+        "frekuensi_aktual": 0.09009009009009009
+      },
+      {
+        "bin": "0.2-0.3",
+        "n": 497,
+        "prediksi_rata2": 0.2480243134252241,
+        "frekuensi_aktual": 0.24748490945674045
+      },
+      {
+        "bin": "0.3-0.4",
+        "n": 572,
+        "prediksi_rata2": 0.3461601167550315,
+        "frekuensi_aktual": 0.4195804195804196
+      },
+      {
+        "bin": "0.4-0.5",
+        "n": 568,
+        "prediksi_rata2": 0.4518852613593721,
+        "frekuensi_aktual": 0.4612676056338028
+      },
+      {
+        "bin": "0.5-0.6",
+        "n": 571,
+        "prediksi_rata2": 0.5482184384473976,
+        "frekuensi_aktual": 0.5288966725043783
+      },
+      {
+        "bin": "0.6-0.7",
+        "n": 691,
+        "prediksi_rata2": 0.6515220671428489,
+        "frekuensi_aktual": 0.6888567293777135
+      },
+      {
+        "bin": "0.7-0.8",
+        "n": 783,
+        "prediksi_rata2": 0.7481749450833329,
+        "frekuensi_aktual": 0.8058748403575989
+      },
+      {
+        "bin": "0.8-0.9",
+        "n": 492,
+        "prediksi_rata2": 0.8459673968246192,
+        "frekuensi_aktual": 0.8739837398373984
+      },
+      {
+        "bin": "0.9-1.0",
+        "n": 12,
+        "prediksi_rata2": 0.9089195642278192,
+        "frekuensi_aktual": 0.8333333333333334
+      }
+    ]
+  },
+  "F_label_diacak": {
+    "qwk_mean": -0.00010309905643723916,
+    "mcc_mean": -0.002937264289362592,
+    "qwk_max_abs": 0.00030929716931171747,
+    "mcc_max_abs": 0.008811792868087776
+  }
+}

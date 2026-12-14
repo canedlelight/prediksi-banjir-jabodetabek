@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Siaga Banjir Jabodetabek — Prediksi Risiko Banjir (MNLR)</title>
+<meta name="description" content="Prediksi risiko banjir per kecamatan di Jabodetabek dengan model Multinomial Logistic Regression berdasarkan curah hujan, elevasi, dan jarak ke sungai/kanal.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<a class="lewati" href="#prediksi">Lewati ke prediksi</a>
+
+<header>
+  <div class="nav">
+    <a href="#" class="logo"><span class="dot" aria-hidden="true"></span> Siaga Banjir</a>
+    <button class="menu-btn" id="menuBtn" aria-expanded="false" aria-controls="menuNav">Menu</button>
+    <nav aria-label="Navigasi utama">
+      <ul id="menuNav">
+        <li><a href="#prediksi">Prediksi</a></li>
+        <li><a href="#peringkat">Peringkat</a></li>
+        <li><a href="#cara-kerja">Cara Kerja</a></li>
+        <li><a href="#model">Keandalan</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero">
+    <div>
+      <h1>Prediksi risiko banjir<br><em>Jabodetabek</em> per kecamatan.</h1>
+      <p class="lead">Model <strong>Multinomial Logistic Regression</strong> menggabungkan curah hujan, elevasi tanah, dan jarak ke sungai/kanal untuk menghitung <strong>potensi banjir</strong> tiap kecamatan di Jakarta dan sekitarnya.</p>
+      <div class="cta-row">
+        <a href="#prediksi" class="btn btn-primary">Cek wilayah Anda →</a>
+        <a href="#cara-kerja" class="btn btn-ghost">Lihat cara kerja</a>
+      </div>
+    </div>
+    <div class="hero-card" aria-label="Ringkasan singkat">
+      <div class="stat-grid">
+        <div class="stat">
+          <div class="label">Wilayah terpantau</div>
+          <div class="value" id="statWilayah">—</div>
+          <div class="ket">kecamatan se-Jabodetabek</div>
+        </div>
+        <div class="stat">
+          <div class="label">Laporan banjir warga</div>
+          <div class="value" id="statLaporan">—</div>
+          <div class="ket" id="statPeriode">PetaBencana.id</div>
+        </div>
+        <div class="stat">
+          <div class="label">Peringatan yang tepat</div>
+          <div class="value" id="statTepat">—</div>
+          <div class="ket" id="statTepatKet">pada data pengujian</div>
+        </div>
+        <div class="stat">
+          <div class="label">Hal yang ditimbang</div>
+          <div class="value" id="statFitur">—</div>
+          <div class="ket">cuaca, ketinggian tanah, jarak ke sungai</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <section id="prediksi">
+    <h2>Cek Risiko Wilayah</h2>
+    <p class="section-sub">Cari kota, kabupaten, atau kecamatan. Warna peta menunjukkan <strong>potensi banjir</strong> setiap kecamatan untuk waktu yang dipilih.</p>
+
+    <div class="alat">
+      <div class="panel kontrol">
+        <div class="form-group cari">
+          <label for="cari">Cari kota / kecamatan</label>
+          <input type="search" id="cari" placeholder="mis. Kampung Melayu, Bekasi, Cibinong" autocomplete="off"
+                 role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="saran">
+          <ul id="saran" role="listbox" aria-label="Hasil pencarian wilayah" hidden></ul>
+        </div>
+
+        <fieldset class="mode">
+          <legend>Data cuaca</legend>
+          <div class="segmen">
+            <input type="radio" name="mode" id="modeTerkini" value="terkini" checked>
+            <label for="modeTerkini">Cuaca terkini</label>
+            <input type="radio" name="mode" id="modeSimulasi" value="simulasi">
+            <label for="modeSimulasi">Simulasi hujan</label>
+          </div>
+        </fieldset>
+
+        <div id="opsiTerkini">
+          <div class="form-group">
+            <label for="waktu">Waktu prediksi</label>
+            <select id="waktu">
+              <option value="0">Sekarang</option>
+              <option value="3">3 jam lagi</option>
+              <option value="6">6 jam lagi</option>
+              <option value="12">12 jam lagi</option>
+              <option value="24">24 jam lagi</option>
+            </select>
+          </div>
+          <button class="btn btn-ghost btn-kecil" id="muatUlang" type="button">Perbarui data cuaca</button>
+        </div>
+
+        <div id="opsiSimulasi" hidden>
+          <p class="petunjuk">Hujan yang sama diterapkan ke semua wilayah, sehingga perbedaan warna mencerminkan faktor geografis.</p>
+          <div class="form-group">
+            <label for="hujan1">Hujan 1 jam terakhir (mm)</label>
+            <input type="number" id="hujan1" min="0" max="200" step="1" value="20" inputmode="decimal">
+          </div>
+          <div class="form-group">
+            <label for="hujan24">Total hujan 24 jam terakhir (mm)</label>
+            <input type="number" id="hujan24" min="0" max="500" step="1" value="80" inputmode="decimal">
+          </div>
+          <div class="form-group">
+            <label for="hujan72">Total hujan 72 jam terakhir (mm)</label>
+            <input type="number" id="hujan72" min="0" max="800" step="1" value="120" inputmode="decimal">
+          </div>
+        </div>
+
+        <div id="status" class="status" role="status" aria-live="polite"></div>
+      </div>
+
+      <div class="panel peta-wrap">
+        <div id="peta" role="region" aria-label="Peta tingkat risiko banjir per kecamatan"></div>
+      </div>
+
+      <div class="panel hasil" id="hasil" aria-live="polite">
+        <div class="result-placeholder">
+          Cari wilayah di kolom pencarian<br>atau klik salah satu wilayah di peta.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="peringkat">
+    <h2>Wilayah dengan Potensi Tertinggi</h2>
+    <p class="section-sub" id="peringkatSub">Urutan kecamatan berdasarkan potensi banjir untuk waktu yang dipilih.</p>
+    <div class="tabel-wrap">
+      <table class="tabel" id="tabelPeringkat">
+        <thead>
+          <tr>
+            <th scope="col">#</th>
+            <th scope="col">Wilayah</th>
+            <th scope="col">Kota / Kabupaten</th>
+            <th scope="col">Tingkat</th>
+            <th scope="col" class="angka">Potensi banjir</th>
+            <th scope="col" class="angka">Hujan 24 jam</th>
+          </tr>
+        </thead>
+        <tbody><tr><td colspan="6" class="kosong">Menunggu data cuaca…</td></tr></tbody>
+      </table>
+    </div>
+    <button class="btn btn-ghost btn-kecil" id="tampilSemua" type="button" hidden>Tampilkan semua wilayah</button>
+  </section>
+
+  <section id="cara-kerja">
+    <h2>Bagaimana Cara Kerjanya?</h2>
+    <p class="section-sub">Model tidak hanya melihat curah hujan, tetapi juga kondisi geografis setiap wilayah.</p>
+    <div class="cards">
+      <div class="card">
+        <h3>1. Cuaca</h3>
+        <p>Berapa banyak hujan turun dalam 1 sampai 72 jam terakhir, seberapa deras puncaknya, serta kelembapan udara dan tanah — semuanya per jam dari Open-Meteo.</p>
+      </div>
+      <div class="card">
+        <h3>2. Bentuk wilayah</h3>
+        <p>Ketinggian tanah, seberapa rendah suatu titik dibanding sekitarnya, dan jarak ke sungai atau kanal terdekat. Setiap kecamatan diwakili beberapa titik.</p>
+      </div>
+      <div class="card">
+        <h3>3. Waktu</h3>
+        <p>Jam dan bulan, dihitung melingkar agar tengah malam bersambung ke dini hari dan Desember bersambung ke Januari — sehingga pola musim hujan ikut terbaca.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="model">
+    <h2>Seberapa Bisa Dipercaya?</h2>
+    <p class="section-sub">Ditulis apa adanya, termasuk yang <em>belum</em> bisa dilakukan model ini.</p>
+    <div class="cards">
+      <div class="card">
+        <h3>Yang sudah bisa</h3>
+        <p>Memilah wilayah yang berpotensi banjir dari yang relatif aman, lalu mengurutkannya.
+           Pada pengujian, dari setiap 10 wilayah yang ditandai berisiko, sekitar
+           <strong id="kataTepat">7</strong> memang tercatat banjir.</p>
+      </div>
+      <div class="card">
+        <h3>Yang belum bisa</h3>
+        <p>Menebak seberapa dalam genangannya. Angka kedalaman di panel hasil hanya gambaran
+           kasar — banjir yang sangat dalam nyaris tidak pernah berhasil ditebak, jadi angka itu
+           jangan dipakai untuk mengambil keputusan.</p>
+      </div>
+      <div class="card">
+        <h3>Yang perlu diingat</h3>
+        <p>Data latihnya berasal dari laporan sukarela warga, sehingga daerah dengan banyak
+           pelapor tampak lebih sering banjir daripada daerah yang sepi pelapor meski sama-sama
+           terdampak.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="sumber">
+    <h2>Sumber Data</h2>
+    <div class="cards">
+      <div class="card">
+        <h3>PetaBencana.id</h3>
+        <p>Laporan banjir warga beserta kedalamannya, dipakai sebagai label pelatihan. Sampel “tidak banjir” dibuat otomatis dari lokasi yang sama pada hari lain.</p>
+      </div>
+      <div class="card">
+        <h3>Open-Meteo</h3>
+        <p>Arsip cuaca per jam untuk pelatihan, prakiraan cuaca per jam untuk prediksi di halaman ini, dan Elevation API untuk ketinggian tanah.</p>
+      </div>
+      <div class="card">
+        <h3>OpenStreetMap</h3>
+        <p>Sungai, kanal, dan saluran (Overpass API) serta batas kota dan kecamatan (Nominatim). © kontributor OpenStreetMap, lisensi ODbL.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>Siaga Banjir Jabodetabek — prototipe riset berbasis model MNLR. <strong>Bukan sistem peringatan resmi</strong>; ikuti informasi BMKG dan BPBD setempat.</p>
+  <p class="footer-kecil" id="footerInfo">Potensi banjir adalah skor relatif karena sampel non-banjir pada data latih dibuat otomatis.</p>
+</footer>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="data/model_mnlr.js"></script>
+<script src="data/wilayah.js"></script>
+<script src="js/mnlr.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
